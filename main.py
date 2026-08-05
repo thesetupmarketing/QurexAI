@@ -95,9 +95,11 @@ app.add_middleware(
 
 from fastapi.staticfiles import StaticFiles
 
+from fastapi.responses import RedirectResponse
+
 @app.get("/")
 def root():
-    return {"status": "QurexAI Core is running"}
+    return RedirectResponse(url="/web/")
 
 # Serve the Web and Mobile UI static files natively
 app.mount("/web", StaticFiles(directory="ui/web", html=True), name="web")
