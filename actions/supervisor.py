@@ -81,6 +81,118 @@ class SupervisorAI:
             self.active_memories[session_id] = ActiveMemory(session_id)
         return self.active_memories[session_id]
 
+    # ══════════════════════════════════════════════════════════════════════════
+    # OCTOPUS MAIN BRAIN: AI-Driven Decision Engine
+    # ══════════════════════════════════════════════════════════════════════════
+    def _octopus_decide(self, user_question: str, has_files: bool, filenames: list, mode: str) -> dict:
+        """
+        Octopus Main Brain: Calls the AI to analyze user input and decide
+        which tool/pipeline to invoke. No hardcoded keyword matching.
+        
+        Returns a dict like:
+        {
+            "action": "document_analysis" | "image_generation" | "file_generation" | "chat",
+            "model": "api" | "nvidia-nemotron" | "fast-agent" | "flux.1-dev",
+            "file_type": null | "pptx" | "xlsx" | "docx",
+            "reasoning": "..."
+        }
+        """
+        # If the UI explicitly set mode to "image", honor it directly
+        if mode == "image":
+            return {
+                "action": "image_generation",
+                "model": "flux.1-dev",
+                "file_type": None,
+                "reasoning": "User explicitly selected image generation mode."
+            }
+
+        # Build context about what the user sent
+        file_context = ""
+        if has_files:
+            file_names_str = ", ".join(filenames) if filenames else "unnamed files"
+            file_context = f"\n\nCONTEXT: The user has uploaded files: [{file_names_str}]. These are attached documents (PDFs, images, engineering drawings, etc.)."
+
+        system_prompt = (
+            "You are the Octopus Main Brain — the central decision-making AI for QurexAI. "
+            "Your ONLY job is to analyze the user's request and decide which tool to invoke. "
+            "You MUST respond with ONLY a raw JSON object (no markdown, no backticks, no explanation).\n\n"
+            "AVAILABLE TOOLS:\n"
+            "1. \"document_analysis\" — Use when files are attached (PDFs, images, drawings, blueprints). "
+            "The user wants to analyze, read, extract data, create BOQ, or ask questions about uploaded documents. "
+            "Words like 'drawing', 'blueprint', 'sketch', 'plan' in context of uploaded files mean engineering documents.\n"
+            "2. \"image_generation\" — Use ONLY when the user explicitly wants to CREATE/GENERATE a NEW image from scratch. "
+            "Examples: 'generate an image of a cat', 'create a picture of a sunset', 'draw me a logo'. "
+            "NEVER use this when files are uploaded — uploaded drawings are NOT image generation requests.\n"
+            "3. \"file_generation\" — Use when the user wants to CREATE and DOWNLOAD a file (PPT, Excel, Word, DOCX, XLSX, PPTX). "
+            "Examples: 'create a PPT about...', 'generate an Excel BOQ', 'make a Word document'. "
+            "Set file_type to 'pptx', 'xlsx', or 'docx'.\n"
+            "4. \"chat\" — Use for general conversation, questions, greetings, calculations, explanations, coding help.\n\n"
+            "DECISION RULES:\n"
+            "- If files are attached → action is ALWAYS \"document_analysis\", never \"image_generation\"\n"
+            "- If user says 'drawing' with an uploaded file → \"document_analysis\" (it's an engineering drawing)\n"
+            "- If user says 'generate image' with NO files → \"image_generation\"\n"
+            "- For complex reasoning → use model \"nvidia-nemotron\"\n"
+            "- For quick chat/simple questions → use model \"fast-agent\"\n"
+            "- For document analysis → use model \"api\"\n"
+            "- For image generation → use model \"flux.1-dev\"\n"
+            "- For file generation → use model \"nvidia-nemotron\"\n\n"
+            "RESPONSE FORMAT (JSON only, no other text):\n"
+            "{\"action\": \"...\", \"model\": \"...\", \"file_type\": null, \"reasoning\": \"...\"}"
+        )
+
+        try:
+            response = self.reasoning.generate_draft(
+                question=f"User Request: {user_question}{file_context}",
+                context={"task": "octopus_decision", "system_prompt": system_prompt},
+                history=[],
+                mode="chat",
+                temperature=0.1,  # Low temperature for consistent decisions
+                model_source="fast-agent"  # Use fast model for quick decision
+            )
+            
+            answer = response.get("draft_answer", "").strip()
+            
+            # Clean reasoning tags and markdown
+            answer = re.sub(r'<thought>.*?</thought>', '', answer, flags=re.DOTALL).strip()
+            answer = re.sub(r'```json|```', '', answer).strip()
+            
+            # Extract JSON from response
+            if "{" in answer and "}" in answer:
+                answer = answer[answer.find("{"):answer.rfind("}") + 1]
+            
+            decision = json.loads(answer)
+            
+            # Validate required fields
+            if "action" not in decision:
+                decision["action"] = "chat"
+            if "model" not in decision:
+                decision["model"] = "fast-agent"
+            if "file_type" not in decision:
+                decision["file_type"] = None
+                
+            print(f"[OCTOPUS MAIN BRAIN] Decision: {json.dumps(decision)}")
+            return decision
+            
+        except Exception as e:
+            print(f"[OCTOPUS MAIN BRAIN] Decision parse error: {e}. Falling back to smart default.")
+            # Smart fallback: if files attached → document_analysis, else → chat
+            if has_files:
+                return {
+                    "action": "document_analysis",
+                    "model": "api",
+                    "file_type": None,
+                    "reasoning": f"Fallback: files attached, defaulting to document analysis. Parse error: {e}"
+                }
+            return {
+                "action": "chat",
+                "model": "fast-agent",
+                "file_type": None,
+                "reasoning": f"Fallback: no files, defaulting to chat. Parse error: {e}"
+            }
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # MAIN REQUEST HANDLER
+    # ══════════════════════════════════════════════════════════════════════════
     def handle_request(self, user_question: str, image_data: str = None, images_data: list = None,
                        session_id: str = "default", mode: str = "chat",
                        temperature: float = 0.7, model_source: str = "local", stream: bool = False,
@@ -89,50 +201,9 @@ class SupervisorAI:
         original_question = user_question
         prompt_with_vision = user_question
         
-        # (Old routing block removed in favor of Octopus Tool Orchestration below)
-        
-        # ── Fast Intent Routing ───────────────────────────────────────────────
+        # ── Gather basic info ─────────────────────────────────────────────────
         text_clean = original_question.strip()
-        is_system_upload = text_clean.startswith("{") or text_clean.startswith("[")
-        
-        q_lower = original_question.lower()
         has_files_attached = bool(image_data or images_data)
-        
-        # ── Smart Image Generation Detection ──────────────────────────────────
-        # Use explicit phrases to avoid false positives on engineering terms
-        # like "drawing" (blueprint), "make BOQ", "create a report", etc.
-        image_gen_phrases = [
-            "generate an image", "generate a image", "generate image",
-            "create an image", "create a image", "create image",
-            "generate a picture", "generate picture",
-            "create a picture", "create picture",
-            "generate a photo", "create a photo",
-            "draw me a", "draw me an", "draw a ", "draw an ",
-            "make an image", "make a image", "make a picture",
-            "make me an image", "make me a picture",
-        ]
-        is_image_req = mode == "image" or (
-            not has_files_attached  # NEVER trigger image gen when files are uploaded
-            and any(phrase in q_lower for phrase in image_gen_phrases)
-        )
-
-        
-        if not image_data and not images_data and not is_system_upload and not is_image_req:
-            intent_res = self.intent_router.route(original_question, model_source=model_source)
-            print(f"[ROUTER] Determined Intent: {intent_res}")
-            
-            if intent_res.get("primary_intent") in ["complex_task", "file_operation"]:
-                print("[PLANNER] Creating execution plan...")
-                plan = self.planner.generate_plan(original_question, model_source=model_source)
-                final_res = self.executor.execute_plan(plan, active_memory, model_source=model_source)
-                active_memory.add_message("user", original_question)
-                active_memory.add_message("assistant", final_res)
-                return {
-                    "intent": "AGENT_EXECUTION",
-                    "confidence": 100,
-                    "answer": final_res
-                }
-        # ──────────────────────────────────────────────────────────────────────
         
         all_image_data = []
         if images_data and isinstance(images_data, list):
@@ -148,64 +219,125 @@ class SupervisorAI:
         attachment_filenames = filenames or []
         if not attachment_filenames:
             attachment_filenames = re.findall(r'\[(?:PDF|Image) Attached:\s*([^\]]+)\]', original_question, re.IGNORECASE)
-            
-        # ── OCTOPUS MAIN BRAIN: Tool Orchestration Layer ──────────────────────
-        print(f"\n[OCTOPUS MAIN BRAIN] Thinking: Analyzing user request for required tools...")
-        
-        # Determine task complexity for dynamic brain scaling
-        is_complex = len(original_question.split()) > 15 or any(kw in original_question.lower() for kw in ['analyze', 'generate', 'calculate', 'code', 'plan', 'structure'])
-        
 
-        if model_source == "auto":
-            if has_files_attached:
-                model_source = "api"  # Files uploaded → always use vision/analysis
-            elif is_image_req:
-                model_source = "flux.1-dev"
-            elif is_complex:
-                model_source = "nvidia-nemotron" # Ultra 550B
-            else:
-                model_source = "fast-agent"      # Super 120B
-        elif is_image_req and not has_files_attached and model_source not in ["flux.1-dev", "stable-diffusion-3-medium", "stable-diffusion-xl", "flux.1-schnell"]:
-            model_source = "flux.1-dev"
-            
-        if model_source in ["flux.1-dev", "stable-diffusion-3-medium", "stable-diffusion-xl", "flux.1-schnell"]:
-            print(f"[OCTOPUS MAIN BRAIN] Decision: Image Generation Task. Invoking ImageGenerator...")
-            import sys
-            from pathlib import Path
-            engine_path = Path(__file__).parent / "image_generator.py"
-            if str(engine_path.parent) not in sys.path:
-                sys.path.append(str(engine_path.parent.parent))
-            from actions.image_generator import ImageGenerator
-            
-            generator = ImageGenerator()
-            res = generator.generate_image(original_question, model_name=model_source)
-            if "success" in res:
-                b64 = res["base64"]
-                ans = f"Here is the image you requested:\n\n![Generated Image](data:image/jpeg;base64,{b64})"
-            else:
-                ans = f"Failed to generate image: {res.get('error', 'Unknown error')}"
-            
-            active_memory.add_message("user", original_question)
-            active_memory.add_message("assistant", ans)
-            
-            return {
-                "intent": "IMAGE_GENERATION",
-                "confidence": 100,
-                "answer": ans
-            }
+        # ── JSON Training Data Upload (data format detection, not intent) ─────
+        if text_clean.startswith("{") or text_clean.startswith("["):
+            try:
+                json_blocks = []
+                decoder = json.JSONDecoder()
+                idx = 0
+                while idx < len(text_clean):
+                    sub = text_clean[idx:].lstrip()
+                    if not sub:
+                        break
+                    obj, end_idx = decoder.raw_decode(sub)
+                    json_blocks.append(obj)
+                    idx += (len(text_clean[idx:]) - len(sub)) + end_idx
+
+                added_count = 0
+                for data in json_blocks:
+                    if isinstance(data, dict):
+                        data = [data]
+                    if isinstance(data, list):
+                        for item in data:
+                            mem = None
+                            if "input" in item and "output" in item:
+                                mem = f"If asked '{item['input']}', respond with '{item['output']}'"
+                            elif "prompt" in item and "response" in item:
+                                mem = f"If asked '{item['prompt']}', respond with '{item['response']}'"
+                            elif "prompt" in item and "responses" in item:
+                                for r in item["responses"]:
+                                    self.memory.save_memory(
+                                        f"If asked '{item['prompt']}', respond with '{r}'",
+                                        importance_score=0.9,
+                                    )
+                                    added_count += 1
+                                continue
+                            elif "intent" in item and "responses" in item:
+                                for r in item["responses"]:
+                                    self.memory.save_memory(
+                                        f"If asked '{item['intent']}', respond with '{r}'",
+                                        importance_score=0.9,
+                                    )
+                                    added_count += 1
+                                continue
+                            elif "messages" in item:
+                                mem = json.dumps({"messages": item["messages"]})
+                            elif "text" in item:
+                                mem = f"[KNOWLEDGE] {item['text']}"
+
+                            if mem:
+                                self.memory.save_memory(mem, importance_score=0.9)
+                                added_count += 1
+
+                if added_count > 0:
+                    return {
+                        "intent": "SYSTEM_UPLOAD",
+                        "confidence": 100,
+                        "answer": f"[Successfully saved {added_count} examples to memory. Run train.py to teach the model.]",
+                    }
+                else:
+                    return {
+                        "intent": "SYSTEM_ERROR",
+                        "confidence": 100,
+                        "answer": "[JSON parsed, but no recognised format found (input/output, prompt/response, messages).]",
+                    }
+            except Exception as e:
+                return {
+                    "intent": "SYSTEM_ERROR",
+                    "confidence": 100,
+                    "answer": f"[Error parsing JSON: {e}]",
+                }
+
+        # ══════════════════════════════════════════════════════════════════════
+        # OCTOPUS MAIN BRAIN: Let the AI decide what to do
+        # ══════════════════════════════════════════════════════════════════════
+        print(f"\n[OCTOPUS MAIN BRAIN] Thinking: Analyzing user request...")
+        decision = self._octopus_decide(original_question, has_files_attached, attachment_filenames, mode)
         
-        if all_image_data:
-            print(f"[OCTOPUS MAIN BRAIN] Decision: Request contains {len(all_image_data)} files.")
-            print(f"[OCTOPUS MAIN BRAIN] Invoking [Tool Calling Engine] -> Vision Analysis Engine (Omni 30B)...")
-        else:
-            print(f"[OCTOPUS MAIN BRAIN] Decision: Text-based reasoning task.")
-            if model_source == "nvidia-nemotron":
-                print(f"[OCTOPUS MAIN BRAIN] Invoking [Main Brain] -> nemotron-3-ultra-550b-a55b...")
-            elif model_source == "fast-agent":
-                print(f"[OCTOPUS MAIN BRAIN] Invoking [Fast Agent] -> nemotron-3-super-120b-a12b...")
-                
-        # ── Vision Pipeline (Blueprint / Drawing Upload) ──────────────────────
-        if all_image_data:
+        action = decision.get("action", "chat")
+        decided_model = decision.get("model", "fast-agent")
+        file_gen_type = decision.get("file_type", None)
+        
+        # Use the brain's model decision unless user explicitly chose a specific model from UI
+        if model_source in ["local", "auto", ""]:
+            model_source = decided_model
+        
+        print(f"[OCTOPUS MAIN BRAIN] Action: {action} | Model: {model_source} | File: {file_gen_type}")
+        print(f"[OCTOPUS MAIN BRAIN] Reasoning: {decision.get('reasoning', 'N/A')}")
+
+        # ══════════════════════════════════════════════════════════════════════
+        # ACTION: IMAGE GENERATION
+        # ══════════════════════════════════════════════════════════════════════
+        if action == "image_generation":
+            print(f"[OCTOPUS MAIN BRAIN] Invoking ImageGenerator...")
+            
+            # Use the decided model or default to flux.1-dev
+            img_model = model_source if model_source in ["flux.1-dev", "stable-diffusion-3-medium", "stable-diffusion-xl", "flux.1-schnell"] else "flux.1-dev"
+            
+            res = self.image_generator.generate_image(original_question, model_name=img_model)
+            if "error" in res:
+                return {
+                    "intent": "IMAGE_GENERATION_ERROR",
+                    "confidence": 100,
+                    "answer": f"Error generating image: {res['error']}"
+                }
+            else:
+                b64 = res["base64"]
+                img_html = f'<img src="data:image/jpeg;base64,{b64}" style="max-width: 100%; border-radius: 8px; margin-top: 10px;" alt="Generated Image" />'
+                active_memory.add_message("user", original_question)
+                active_memory.add_message("assistant", f"Image generated for: {original_question}")
+                return {
+                    "intent": "IMAGE_GENERATION",
+                    "confidence": 100,
+                    "answer": f"Here is the image you requested:<br>{img_html}"
+                }
+
+        # ══════════════════════════════════════════════════════════════════════
+        # ACTION: DOCUMENT ANALYSIS (Vision Pipeline)
+        # ══════════════════════════════════════════════════════════════════════
+        if action == "document_analysis" and all_image_data:
+            print(f"[OCTOPUS MAIN BRAIN] Invoking Vision Analysis Engine for {len(all_image_data)} files...")
             try:
                 import base64, io
                 import numpy as np
@@ -382,6 +514,7 @@ class SupervisorAI:
                             pil_image.thumbnail((4000, 4000), Image.LANCZOS)
                             
                             # Apply sharpening
+                            from PIL import ImageFilter
                             pil_image = pil_image.filter(ImageFilter.SHARPEN)
                             
                             # ── VRAM Safety Fallback ──
@@ -463,109 +596,9 @@ class SupervisorAI:
                     "answer": f"[Vision AI encountered an error reading the image: {str(e)}]",
                 }
 
-        # ── JSON Training Data Upload ─────────────────────────────────────────
-        text_clean = original_question.strip()
-        if text_clean.startswith("{") or text_clean.startswith("["):
-            try:
-                json_blocks = []
-                decoder = json.JSONDecoder()
-                idx = 0
-                while idx < len(text_clean):
-                    sub = text_clean[idx:].lstrip()
-                    if not sub:
-                        break
-                    obj, end_idx = decoder.raw_decode(sub)
-                    json_blocks.append(obj)
-                    idx += (len(text_clean[idx:]) - len(sub)) + end_idx
-
-                added_count = 0
-                for data in json_blocks:
-                    if isinstance(data, dict):
-                        data = [data]
-                    if isinstance(data, list):
-                        for item in data:
-                            mem = None
-                            if "input" in item and "output" in item:
-                                mem = f"If asked '{item['input']}', respond with '{item['output']}'"
-                            elif "prompt" in item and "response" in item:
-                                mem = f"If asked '{item['prompt']}', respond with '{item['response']}'"
-                            elif "prompt" in item and "responses" in item:
-                                for r in item["responses"]:
-                                    self.memory.save_memory(
-                                        f"If asked '{item['prompt']}', respond with '{r}'",
-                                        importance_score=0.9,
-                                    )
-                                    added_count += 1
-                                continue
-                            elif "intent" in item and "responses" in item:
-                                for r in item["responses"]:
-                                    self.memory.save_memory(
-                                        f"If asked '{item['intent']}', respond with '{r}'",
-                                        importance_score=0.9,
-                                    )
-                                    added_count += 1
-                                continue
-                            elif "messages" in item:
-                                mem = json.dumps({"messages": item["messages"]})
-                            elif "text" in item:
-                                mem = f"[KNOWLEDGE] {item['text']}"
-
-                            if mem:
-                                self.memory.save_memory(mem, importance_score=0.9)
-                                added_count += 1
-
-                if added_count > 0:
-                    return {
-                        "intent": "SYSTEM_UPLOAD",
-                        "confidence": 100,
-                        "answer": f"[Successfully saved {added_count} examples to memory. Run train.py to teach the model.]",
-                    }
-                else:
-                    return {
-                        "intent": "SYSTEM_ERROR",
-                        "confidence": 100,
-                        "answer": "[JSON parsed, but no recognised format found (input/output, prompt/response, messages).]",
-                    }
-            except Exception as e:
-                return {
-                    "intent": "SYSTEM_ERROR",
-                    "confidence": 100,
-                    "answer": f"[Error parsing JSON: {e}]",
-                }
-
-        # ── Image Generation Routing ──────────────────────────────────────────
-        # Only trigger if explicitly requested AND no files are attached
-        q_lower = original_question.lower()
-        is_img_model = model_source in ["flux.1-dev", "flux.1-schnell", "stable-diffusion-3-medium", "stable-diffusion-xl"]
-        if not has_files_attached and (mode == "image" or is_img_model or any(phrase in q_lower for phrase in image_gen_phrases)):
-            # Extract the prompt by removing common prefix words if necessary,
-            # or simply pass the whole prompt to the generator.
-            prompt_for_img = original_question
-            for prefix in ["generate an image of", "create an image of", "draw a", "generate a picture of", "generate an image", "create an image"]:
-                if q_lower.startswith(prefix):
-                    prompt_for_img = original_question[len(prefix):].strip()
-                    break
-            
-            if not prompt_for_img:
-                prompt_for_img = original_question
-                
-            res = self.image_generator.generate_image(prompt_for_img, model_name=model_source)
-            if "error" in res:
-                return {
-                    "intent": "IMAGE_GENERATION_ERROR",
-                    "confidence": 100,
-                    "answer": f"Error generating image: {res['error']}"
-                }
-            else:
-                b64 = res["base64"]
-                img_html = f'<img src="data:image/jpeg;base64,{b64}" style="max-width: 100%; border-radius: 8px; margin-top: 10px;" alt="Generated Image" />'
-                return {
-                    "intent": "IMAGE_GENERATION",
-                    "confidence": 100,
-                    "answer": f"Here is the image you requested for '{prompt_for_img}':<br>{img_html}"
-                }
-
-        # ── Neural Inference ──────────────────────────────────────────────────
+        # ══════════════════════════════════════════════════════════════════════
+        # NEURAL INFERENCE (shared by document_analysis, file_generation, chat)
+        # ══════════════════════════════════════════════════════════════════════
         active_memory.add_message("user", original_question)
 
         # ── Long-Term Memory Retrieval ────────────────────────────────────────
@@ -585,25 +618,17 @@ class SupervisorAI:
         search_context = ""
         # ----------------------------------------------------------------------
         
-        # ── File Generation Engine (Octopus Main Brain) ───────────────
-        clean_question_lower = original_question.lower()
-        file_gen_kws = ['generate a ppt', 'create a ppt', 'generate an excel', 'create an excel', 'generate a word document', 'create a word document', 'download as ppt', 'download as excel', 'generate ppt', 'create ppt', 'make a ppt']
-        is_file_gen = any(kw in clean_question_lower for kw in file_gen_kws)
-        file_gen_type = None
-        
+        # ── File Generation: Inject schema instructions into system rules ─────
         system_rules = self.rule_manager.get_system_prompt_context()
         
-        if is_file_gen:
+        if action == "file_generation" and file_gen_type:
             # Force non-streaming for file generation so we get the full JSON
-            stream = False 
-            if 'ppt' in clean_question_lower or 'presentation' in clean_question_lower:
-                file_gen_type = 'pptx'
+            stream = False
+            if file_gen_type == 'pptx':
                 system_rules += "\n\nCRITICAL: The user wants to DOWNLOAD a physical PPTX file. You MUST respond with ONLY a raw JSON object (no markdown formatting, no backticks). Schema: {\"title\": \"Presentation Title\", \"slides\": [{\"title\": \"Slide 1\", \"bullets\": [\"Point 1\"]}]}"
-            elif 'excel' in clean_question_lower or 'spreadsheet' in clean_question_lower or 'boq' in clean_question_lower:
-                file_gen_type = 'xlsx'
+            elif file_gen_type == 'xlsx':
                 system_rules += "\n\nCRITICAL: The user wants to DOWNLOAD a physical XLSX file. You MUST respond with ONLY a raw JSON object (no markdown formatting). Schema: {\"title\": \"Workbook Title\", \"sheets\": [{\"name\": \"Sheet1\", \"headers\": [\"Col1\"], \"rows\": [[1]]}]}"
-            elif 'word' in clean_question_lower or 'docx' in clean_question_lower:
-                file_gen_type = 'docx'
+            elif file_gen_type == 'docx':
                 system_rules += "\n\nCRITICAL: The user wants to DOWNLOAD a physical DOCX file. You MUST respond with ONLY a raw JSON object (no markdown formatting). Schema: {\"title\": \"Doc Title\", \"paragraphs\": [\"Para 1\", \"Para 2\"]}"
                 
         final_prompt = system_rules + "\n" + prompt_with_vision + memory_context + search_context
@@ -697,7 +722,7 @@ class SupervisorAI:
         final_answer = reasoning_result.get("draft_answer", "")
         
         # ── Process Generated File ─────────────────────────────────────────────
-        if file_gen_type:
+        if action == "file_generation" and file_gen_type:
             print(f"\n[OCTOPUS MAIN BRAIN] Decision: User requested a file. Invoking [File Generation Engine]...")
             try:
                 import json
