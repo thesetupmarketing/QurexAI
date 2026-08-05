@@ -96,9 +96,25 @@ class SupervisorAI:
         is_system_upload = text_clean.startswith("{") or text_clean.startswith("[")
         
         q_lower = original_question.lower()
-        image_verbs = ["generate", "create", "draw", "make"]
-        image_nouns = ["image", "picture", "photo", "imgae", "drawing"]
-        is_image_req = mode == "image" or any(v in q_lower for v in image_verbs) and any(n in q_lower for n in image_nouns)
+        has_files_attached = bool(image_data or images_data)
+        
+        # ── Smart Image Generation Detection ──────────────────────────────────
+        # Use explicit phrases to avoid false positives on engineering terms
+        # like "drawing" (blueprint), "make BOQ", "create a report", etc.
+        image_gen_phrases = [
+            "generate an image", "generate a image", "generate image",
+            "create an image", "create a image", "create image",
+            "generate a picture", "generate picture",
+            "create a picture", "create picture",
+            "generate a photo", "create a photo",
+            "draw me a", "draw me an", "draw a ", "draw an ",
+            "make an image", "make a image", "make a picture",
+            "make me an image", "make me a picture",
+        ]
+        is_image_req = mode == "image" or (
+            not has_files_attached  # NEVER trigger image gen when files are uploaded
+            and any(phrase in q_lower for phrase in image_gen_phrases)
+        )
 
         
         if not image_data and not images_data and not is_system_upload and not is_image_req:
@@ -141,15 +157,15 @@ class SupervisorAI:
         
 
         if model_source == "auto":
-            if is_image_req:
+            if has_files_attached:
+                model_source = "api"  # Files uploaded → always use vision/analysis
+            elif is_image_req:
                 model_source = "flux.1-dev"
-            elif image_data or images_data:
-                model_source = "api"
             elif is_complex:
                 model_source = "nvidia-nemotron" # Ultra 550B
             else:
                 model_source = "fast-agent"      # Super 120B
-        elif is_image_req and model_source not in ["flux.1-dev", "stable-diffusion-3-medium", "stable-diffusion-xl", "flux.1-schnell"]:
+        elif is_image_req and not has_files_attached and model_source not in ["flux.1-dev", "stable-diffusion-3-medium", "stable-diffusion-xl", "flux.1-schnell"]:
             model_source = "flux.1-dev"
             
         if model_source in ["flux.1-dev", "stable-diffusion-3-medium", "stable-diffusion-xl", "flux.1-schnell"]:
@@ -518,9 +534,10 @@ class SupervisorAI:
                 }
 
         # ── Image Generation Routing ──────────────────────────────────────────
+        # Only trigger if explicitly requested AND no files are attached
         q_lower = original_question.lower()
         is_img_model = model_source in ["flux.1-dev", "flux.1-schnell", "stable-diffusion-3-medium", "stable-diffusion-xl"]
-        if mode == "image" or is_img_model or any(kw in q_lower for kw in ["generate an image", "create an image", "draw a", "generate a picture"]):
+        if not has_files_attached and (mode == "image" or is_img_model or any(phrase in q_lower for phrase in image_gen_phrases)):
             # Extract the prompt by removing common prefix words if necessary,
             # or simply pass the whole prompt to the generator.
             prompt_for_img = original_question
