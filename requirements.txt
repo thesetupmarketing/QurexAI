@@ -1,0 +1,17 @@
+fastapi
+uvicorn
+pydantic
+# torch must be installed with CUDA support separately:
+# pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128
+numpy
+python-dotenv
+beautifulsoup4
+Pillow
+PyMuPDF
+ezdxf
+duckduckgo-search
+transformers
+bitsandbytes
+accelerate
+qwen_vl_utils
+openai

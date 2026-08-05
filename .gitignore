@@ -1,0 +1,102 @@
+# ============================================
+# JunaidAI - .gitignore
+# ============================================
+
+# ---------- Python ----------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+eggs/
+*.manifest
+*.spec
+
+# ---------- Virtual Environment ----------
+venv/
+.venv/
+ENV/
+env/
+
+# ---------- Environment Variables ----------
+.env
+.env.local
+.env.*.local
+
+# ---------- AI Models (large files) ----------
+models/
+storage/model_versions/
+storage/tokenizer/
+*.bin
+*.safetensors
+*.gguf
+*.pt
+*.pth
+*.onnx
+*.h5
+
+# ---------- Training Data (large files) ----------
+data/train_*.txt
+data/train_*.jsonl
+data/*.jsonl
+data/archive/
+data/corpus/
+data/real_pdfs/
+data/vision_dataset/
+data/vision_images/
+
+# ---------- Database Files ----------
+*.db
+*.sqlite3
+*.sqlite
+
+# ---------- Generated Files ----------
+generated_files/
+
+# ---------- IDE / Editor ----------
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.project
+.classpath
+.settings/
+
+# ---------- OS Files ----------
+Thumbs.db
+Desktop.ini
+.DS_Store
+*.lnk
+
+# ---------- PowerShell Scripts (system-specific) ----------
+expand_ram.ps1
+fix_pagefile.ps1
+fix_pagefile_D.ps1
+fix_pytorch_cuda.ps1
+
+# ---------- Scratch / Test Files ----------
+scratch_*.py
+test_*.py
+
+# ---------- Logs ----------
+*.log
+logs/
+
+# ---------- Node ----------
+node_modules/
+package-lock.json
+
+# ---------- Binaries ----------
+*.exe
+*.dll
+backend_tools/
+
+# ---------- Misc ----------
+*.xlsx
+*.tmp
+*.bak
+.cache/

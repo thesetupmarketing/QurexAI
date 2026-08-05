@@ -1,0 +1,9 @@
+{
+  "name": "qurex-ai",
+  "version": "1.0.0",
+  "description": "QurexAI Mobile App",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  }
+}
