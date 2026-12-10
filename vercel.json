@@ -4,12 +4,32 @@
         {
             "src": "api/index.py",
             "use": "@vercel/python"
+        },
+        {
+            "src": "ui/web/**",
+            "use": "@vercel/static"
+        },
+        {
+            "src": "ui/mobile/**",
+            "use": "@vercel/static"
         }
     ],
     "routes": [
         {
-            "src": "/(.*)",
+            "src": "/api/(.*)",
             "dest": "api/index.py"
+        },
+        {
+            "src": "/mobile",
+            "dest": "/ui/mobile/index.html"
+        },
+        {
+            "src": "/mobile/(.*)",
+            "dest": "/ui/mobile/$1"
+        },
+        {
+            "src": "/(.*)",
+            "dest": "/ui/web/$1"
         }
     ]
 }
